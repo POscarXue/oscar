@@ -1,32 +1,81 @@
-# llm.py
-from openai import OpenAI
 import os
+
 from dotenv import load_dotenv
-load_dotenv()  # 加载环境变量
+from openai import OpenAI
+
+try:
+    from langchain_openai import ChatOpenAI
+except Exception:
+    ChatOpenAI = None
+
+load_dotenv()
+
 
 class LLMClient:
     def __init__(self):
-        # 通过环境变量配置，轻松切换不同厂商
+        api_key = os.getenv("API_KEY")
+        if not api_key:
+            raise ValueError("Missing API_KEY in environment.")
+
+        self.model_name = os.getenv("MODEL_NAME", "deepseek-chat")
+        self.base_url = os.getenv("BASE_URL")
         self.client = OpenAI(
-            api_key=os.getenv("API_KEY"),
-            base_url=os.getenv("BASE_URL")
+            api_key=api_key,
+            base_url=self.base_url,
         )
-        self.model = os.getenv("MODEL_NAME", "deepseek-v3.2")
-        
-    def chat(self, messages, tools=None):
-        """        
-        统一的对话入口，屏蔽底层差异        
-        参数:            
-        messages: 对话历史列表            
-        tools: 工具定义列表（可选）        
-        返回:            
-        OpenAI API 的响应对象        
-        """
-        params = {            
-            "model": self.model,            
-            "messages": messages,        
-        }        
-        if tools:            
-            params["tools"] = tools        # 这里为了演示简洁，暂不开启流式输出        
-        print(params)
-        return self.client.chat.completions.create(**params)
+        self.langchain_model = None
+        if ChatOpenAI is not None:
+            self.langchain_model = ChatOpenAI(
+                model=self.model_name,
+                api_key=api_key,
+                base_url=self.base_url,
+                temperature=0,
+            )
+
+    def bind_tools(self, tools):
+        if self.langchain_model is None:
+            raise RuntimeError("LangChain is not installed.")
+        return self.langchain_model.bind_tools(tools)
+
+    @property
+    def supports_langchain(self):
+        return self.langchain_model is not None
+
+    @staticmethod
+    def _normalize_messages(messages):
+        normalized = []
+        for msg in messages or []:
+            if not isinstance(msg, dict):
+                continue
+            role = msg.get("role")
+            if not role:
+                continue
+
+            item = {"role": role}
+            if "content" in msg:
+                item["content"] = msg.get("content")
+            if "tool_calls" in msg:
+                item["tool_calls"] = msg.get("tool_calls")
+            if "tool_call_id" in msg:
+                item["tool_call_id"] = msg.get("tool_call_id")
+            normalized.append(item)
+        return normalized
+
+    def chat(self, messages, tools=None, stream=False, **kwargs):
+        norm_messages = self._normalize_messages(messages)
+        if not norm_messages:
+            raise ValueError("messages cannot be empty after normalization.")
+
+        params = {
+            "model": self.model_name,
+            "messages": norm_messages,
+            "stream": stream,
+        }
+        if tools:
+            params["tools"] = tools
+        params.update(kwargs)
+
+        try:
+            return self.client.chat.completions.create(**params)
+        except Exception as e:
+            raise RuntimeError(f"LLM chat call failed: {e}") from e
